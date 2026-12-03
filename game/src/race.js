@@ -257,7 +257,9 @@ export function tick(race, dt, canvasW, canvasH) {
       race.camera.x = lerp(race.camera.x, tx, 1 - Math.exp(-CONFIG.cameraLerp * dt));
       race.camera.y = lerp(race.camera.y, ty, 1 - Math.exp(-CONFIG.cameraLerp * dt));
       // Everyone finished? The race ends when the player finishes.
-      if (race.player.finished) finishRace(race);
+      // Guard on the phase: finishRace flips it to RESULTS itself, so
+      // without this a refactor could call it twice in one tick.
+      if (race.player.finished && race.phase === PHASE.RACING) finishRace(race);
       break;
     }
     case PHASE.PAUSED: {
@@ -432,6 +434,11 @@ function drawTitle(race, ctx, W, H) {
   ctx.textAlign = 'center';
   ctx.fillStyle = '#ffb020';
   ctx.font = 'bold 84px system-ui, sans-serif';
+  // Thick amber outline so the title reads as a logo, not plain text.
+  ctx.strokeStyle = '#ff7a00';
+  ctx.lineWidth = 8;
+  ctx.lineJoin = 'round';
+  ctx.strokeText('VELOCITY APEX', W / 2, H / 2 - 110);
   ctx.fillText('VELOCITY APEX', W / 2, H / 2 - 110);
   ctx.fillStyle = '#ffffff';
   ctx.font = 'bold 30px system-ui, sans-serif';

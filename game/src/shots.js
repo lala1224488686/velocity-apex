@@ -10,6 +10,7 @@
 // so a shot's state is exact.
 
 import { CONFIG } from './config.js';
+import { angleDiff } from './random.js';
 import { PHASE, startCountdown, tick } from './race.js';
 import { input } from './input.js';
 
@@ -64,13 +65,71 @@ export function applyDemo(race, params) {
   return { shot, demo };
 }
 
+// A "battle" frame for a cover shot: lap 2 or later, with a rival close
+// ahead of the player, so the still shows cars racing together.
+// "Ahead" is measured in track progress, not straight-line distance:
+// the loop folds back on itself, so two cars on different legs can be
+// 400 px apart across the infield while a quarter-lap apart on the road.
+// The rival must also be on the same stretch of road (tangents aligned):
+// on a corner the road bends away between the cars and the pack reads
+// as scattered, while on a straight they read as a formation.
+function battleFrame(race) {
+  const p = race.player;
+  if (p.lap < 2) return false;
+  const pAngle = autopilotDeps.track.points[autopilotDeps.nearestSample(p.x, p.y).index].angle;
+  for (const c of race.cars) {
+    if (c === p) continue;
+    const gap = c.progress - p.progress;
+    if (gap <= 0 || gap >= 450) continue;
+    const cAngle = autopilotDeps.track.points[autopilotDeps.nearestSample(c.x, c.y).index].angle;
+    if (Math.abs(angleDiff(pAngle, cAngle)) < 0.35) return true;
+  }
+  return false;
+}
+
+// Centre of the pack around the player: the player plus every rival
+// within 1000 px of progress either way, so the shot frames the fight.
+function packCentre(race) {
+  const p = race.player;
+  let x = p.x;
+  let y = p.y;
+  let n = 1;
+  for (const c of race.cars) {
+    if (c === p) continue;
+    if (Math.abs(c.progress - p.progress) < 1000) {
+      x += c.x;
+      y += c.y;
+      n++;
+    }
+  }
+  return { x: x / n, y: y / n };
+}
+
 // Drive the race into the state a shot needs. Returns how the frame loop
 // should treat it afterwards.
 export function setupShot(race, shot, canvasW, canvasH) {
   const dt = CONFIG.step;
   if (shot === 'title') {
-    // Title over the drifting camera; the normal tick runs, no autopilot.
-    return { autopilot: false, frozen: false };
+    // The title backdrop is a live race, not the parked grid: drive the
+    // race forward with autopilot to a mid-corner battle frame, then
+    // freeze on the title screen so the still shows the pack racing.
+    startCountdown(race);
+    let guard = 0;
+    while (guard++ < 60 * 200) {
+      for (let i = 0; i < 60; i++) {
+        driveAutopilot(race, dt, canvasW, canvasH);
+        if (race.phase === PHASE.RESULTS) break;
+      }
+      if (race.phase === PHASE.RESULTS) break;
+      if (battleFrame(race) || race.raceMs > 100000) break;
+    }
+    // Back to the title overlay, keeping the cars where they are.
+    // Frame the pack in the lower third, clear of the title text.
+    race.phase = PHASE.TITLE;
+    const centre = packCentre(race);
+    race.camera.x = centre.x;
+    race.camera.y = centre.y - 150;
+    return { autopilot: false, frozen: true };
   }
   if (shot === 'start') {
     startCountdown(race);
@@ -92,26 +151,7 @@ export function setupShot(race, shot, canvasW, canvasH) {
         if (race.phase === PHASE.RESULTS) break;
       }
       if (race.phase === PHASE.RESULTS) break;
-      const p = race.player;
-      // A rival ahead of the player, close by: the cover shows a fight,
-      // not a lonely car (a rival behind sits off the bottom of the frame).
-      let battle = false;
-      if (p.lap >= 2) {
-        const fx = Math.cos(p.angle);
-        const fy = Math.sin(p.angle);
-        for (const c of race.cars) {
-          if (c === p) continue;
-          const dx = c.x - p.x;
-          const dy = c.y - p.y;
-          const ahead = dx * fx + dy * fy;
-          const dist = Math.hypot(dx, dy);
-          if (ahead > 0 && dist < 450) {
-            battle = true;
-            break;
-          }
-        }
-      }
-      if (battle || race.raceMs > 100000) break;
+      if (battleFrame(race) || race.raceMs > 100000) break;
     }
     if (shot === 'finish') {
       // Keep simulating until the player finishes the race.

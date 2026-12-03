@@ -21,7 +21,8 @@ export function makeCar(def, isPlayer, slot, startPose) {
     speed: 0,
     // Progress bookkeeping.
     lap: 1,
-    nextGate: 1, // index into gates[]; gate 0 is the start line
+    nextGate: 0, // index into gates[]; gate 0 is the start line, so lap 1
+    // checks the same 13 gates as every later lap
     s: -40, // arc position along the loop (negative = behind the line)
     progress: 0, // (lap-1)*length + s, for positions
     lastIdx: 0, // nearest centreline sample last tick
@@ -36,6 +37,7 @@ export function makeCar(def, isPlayer, slot, startPose) {
     skidding: false,
     offTrack: false,
     wallHit: 0, // cooldown so one wall hit does not thud every tick
+    lastBumpMs: -10000, // last angular-impulse jolt (see collideCars)
     aiTarget: 0, // sample index the AI steers toward
     finishedAt: null,
   };
@@ -43,7 +45,7 @@ export function makeCar(def, isPlayer, slot, startPose) {
 
 // --- Physics ---------------------------------------------------------------
 
-function stepPhysics(car, dt, steer, throttle, brake, nitro) {
+function stepPhysics(car, dt, steer, throttle, brake, nitro, draft = false) {
   const c = CONFIG.car;
   const accel = nitro ? c.nitroAccel : c.accel;
   if (throttle) car.speed += accel * dt;
@@ -54,7 +56,10 @@ function stepPhysics(car, dt, steer, throttle, brake, nitro) {
   // Drag + rolling resistance.
   car.speed -= car.speed * 0.35 * dt;
   if (car.offTrack) car.speed -= car.speed * c.offTrackDrag * dt;
-  const max = nitro ? c.nitroTopSpeed : car.offTrack ? c.topSpeedOffTrack : c.topSpeed;
+  const baseMax = nitro ? c.nitroTopSpeed : car.offTrack ? c.topSpeedOffTrack : c.topSpeed;
+  // Slip-stream: tucked in behind another car the air is free, so the
+  // top-speed cap rises 15% (nitro already has its own higher cap).
+  const max = draft && !nitro ? baseMax * 1.15 : baseMax;
   car.speed = clamp(car.speed, -140, max);
   if (Math.abs(car.speed) < 4 && !throttle && !brake) car.speed = 0;
 
@@ -97,7 +102,7 @@ function collideWithWalls(car) {
 
 // --- AI ---------------------------------------------------------------------
 
-function stepAI(car, dt, raceMs, playerProgress) {
+function stepAI(car, dt, raceMs, playerProgress, draft = false) {
   const c = CONFIG.car;
   const near = nearestSample(car.x, car.y);
   // Short lookahead: a far target cuts corners across the infield.
@@ -135,12 +140,12 @@ function stepAI(car, dt, raceMs, playerProgress) {
   }
   const useNitro = car.nitroTimer > 0;
   if (car.nitroTimer > 0) car.nitroTimer -= dt;
-  stepPhysics(car, dt, steer, throttle, brake, useNitro);
+  stepPhysics(car, dt, steer, throttle, brake, useNitro, draft);
 }
 
 // --- Car-to-car bumps --------------------------------------------------------
 
-function collideCars(cars) {
+function collideCars(cars, raceMs) {
   for (let i = 0; i < cars.length; i++) {
     for (let j = i + 1; j < cars.length; j++) {
       const a = cars[i];
@@ -160,6 +165,38 @@ function collideCars(cars) {
         // The slower car loses a little speed; the faster keeps going.
         if (a.speed > b.speed) b.speed *= 0.94;
         else a.speed *= 0.94;
+        // Angular impulse: the hit twists both cars, scaled by how
+        // side-on it was and how hard it landed. A dead-centre
+        // rear-end barely twists (the struck car just gets shoved
+        // sideways); a T-bone spins both. The twist fades as the cars
+        // stop closing, so a sustained shove does not spin them out.
+        const contact = Math.atan2(dy, dx); // direction a -> b
+        const closing =
+          (Math.cos(a.angle) * a.speed - Math.cos(b.angle) * b.speed) * nx +
+          (Math.sin(a.angle) * a.speed - Math.sin(b.angle) * b.speed) * ny;
+        const hit = clamp(closing / 200, 0, 1);
+        const headingDiff = angleDiff(a.angle, b.angle);
+        // Each car twists by how far the contact sits off its own
+        // heading (a T-bone is 90° off both); the striker also twists
+        // by the heading mismatch (it drove into a car pointing
+        // another way). The struck car gets no heading term: its
+        // contact term already covers the T-bone, and adding the
+        // heading term would feed back on itself while the cars stay
+        // in contact and spin them out.
+        // One jolt per car per 500 ms: an impact is an event, not a
+        // continuous torque — without this a bumper-to-bumper pack at
+        // the start spins every car out within a second.
+        if (raceMs - a.lastBumpMs > 500) {
+          const spinA =
+            Math.sin(angleDiff(contact + Math.PI, a.angle)) + Math.sin(headingDiff);
+          a.angle += clamp(spinA, -1, 1) * 0.15 * hit;
+          a.lastBumpMs = raceMs;
+        }
+        if (raceMs - b.lastBumpMs > 500) {
+          const spinB = Math.sin(angleDiff(contact, b.angle));
+          b.angle += clamp(spinB, -1, 1) * 0.15 * hit;
+          b.lastBumpMs = raceMs;
+        }
       }
     }
   }
@@ -217,9 +254,30 @@ export function positionOf(cars, car) {
   return positions(cars).find((p) => p.car === car).pos;
 }
 
+// Slip-stream check: is this car tucked in directly behind another,
+// at (nearly) the same heading? Within ~90 px, in front, near the
+// centreline of its heading, headings aligned within ±0.3 rad.
+function isDrafting(car, cars) {
+  const fx = Math.cos(car.angle);
+  const fy = Math.sin(car.angle);
+  for (const other of cars) {
+    if (other === car) continue;
+    const dx = other.x - car.x;
+    const dy = other.y - car.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist > 90 || dist < 1) continue;
+    const ahead = dx * fx + dy * fy;
+    const side = Math.abs(-dx * fy + dy * fx);
+    if (ahead <= 0 || side > 40) continue;
+    if (Math.abs(angleDiff(car.angle, other.angle)) > 0.3) continue;
+    return true;
+  }
+  return false;
+}
+
 // --- Public step ------------------------------------------------------------
 
-export function stepCar(car, dt, control, raceMs, playerProgress) {
+export function stepCar(car, dt, control, raceMs, playerProgress, draft = false) {
   if (car.finished) {
     // Finished cars cruise on: keep rolling, no input.
     stepPhysics(car, dt, 0, true, false, false);
@@ -237,9 +295,9 @@ export function stepCar(car, dt, control, raceMs, playerProgress) {
     const useNitro = car.nitroTimer > 0;
     if (car.nitroTimer > 0) car.nitroTimer -= dt;
     const steer = (control.left ? -1 : 0) + (control.right ? 1 : 0) + (control.mouseSteer ?? 0);
-    stepPhysics(car, dt, clamp(steer, -1, 1), control.up, control.down, useNitro);
+    stepPhysics(car, dt, clamp(steer, -1, 1), control.up, control.down, useNitro, draft);
   } else {
-    stepAI(car, dt, raceMs, playerProgress);
+    stepAI(car, dt, raceMs, playerProgress, draft);
   }
   if (car.wallHit > 0) car.wallHit -= dt;
   hitWall = collideWithWalls(car);
@@ -250,11 +308,14 @@ export function stepCar(car, dt, control, raceMs, playerProgress) {
 export function stepCars(cars, dt, playerControl, raceMs) {
   const player = cars.find((c) => c.isPlayer);
   let wallHit = false;
+  // Draft is judged on positions at the start of the tick, before any
+  // car moves, so the whole pack sees the same picture.
+  const drafts = new Map(cars.map((c) => [c, isDrafting(c, cars)]));
   for (const car of cars) {
     const ctrl = car.isPlayer ? playerControl : null;
-    if (stepCar(car, dt, ctrl, raceMs, player ? player.progress : 0)) wallHit = true;
+    if (stepCar(car, dt, ctrl, raceMs, player ? player.progress : 0, drafts.get(car))) wallHit = true;
   }
-  collideCars(cars);
+  collideCars(cars, raceMs);
   return wallHit;
 }
 
