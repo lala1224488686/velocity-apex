@@ -33,20 +33,3 @@ export function dist2(ax, ay, bx, by) {
   const dy = ay - by;
   return dx * dx + dy * dy;
 }
-
-// Format milliseconds as M:SS.mmm (race clock) or SS.mmm (lap time).
-export function fmtTime(ms) {
-  if (ms == null || !Number.isFinite(ms)) return '--:--.---';
-  const total = Math.max(0, Math.floor(ms));
-  const m = Math.floor(total / 60000);
-  const s = Math.floor((total % 60000) / 1000);
-  const mm = total % 1000;
-  return `${m}:${String(s).padStart(2, '0')}.${String(mm).padStart(3, '0')}`;
-}
-
-export function fmtLap(ms) {
-  if (ms == null || !Number.isFinite(ms)) return '--.--';
-  const s = Math.floor(ms / 1000);
-  const mm = Math.floor(ms % 1000);
-  return `${s}.${String(mm).padStart(3, '0')}`;
-}

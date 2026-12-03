@@ -4,7 +4,7 @@
 [![rank](https://make.fun/badge/best-racing-game-20261202-2000/lala1224488686/velocity-apex/rank.svg)](https://make.fun/bounty/best-racing-game-20261202-2000/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=best-racing-game-20261202-2000)
 [![reward](https://make.fun/badge/best-racing-game-20261202-2000/lala1224488686/velocity-apex/reward.svg)](https://make.fun/bounty/best-racing-game-20261202-2000?utm_source=github&utm_medium=readme&utm_campaign=best-racing-game-20261202-2000)
 
-Velocity Apex is a 3-lap top-down circuit racer in the browser: four cars on a winding grand-prix loop, nitro boosts, AI rivals that rubber-band to keep the pack close, lap timing with a persistent best lap, and a results table at the finish.
+Velocity Apex is a 3-lap top-down circuit racer in the browser: four cars on a winding grand-prix loop, nitro boosts, AI rivals that rubber-band to keep the pack close, lap timing with a persistent best lap, and a results table at the finish. The cars have real lateral grip — throw one into a corner and the tail hangs out, skid marks and all — and wall hits and collisions jolt the camera.
 
 ## Run it
 

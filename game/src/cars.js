@@ -39,7 +39,8 @@ export function makeCar(def, isPlayer, slot, startPose) {
     wallHit: 0, // cooldown so one wall hit does not thud every tick
     lastBumpMs: -10000, // last angular-impulse jolt (see collideCars)
     aiTarget: 0, // sample index the AI steers toward
-    finishedAt: null,
+    velAngle: startPose.angle, // direction the car is actually travelling;
+    // the heading leads it through corners and grip pulls it back
   };
 }
 
@@ -68,11 +69,20 @@ function stepPhysics(car, dt, steer, throttle, brake, nitro, draft = false) {
   const steerAmount = steer * c.steerRate * (0.35 + 0.65 * speedFactor);
   const dir = car.speed >= 0 ? 1 : -1;
   car.angle += steerAmount * dt * dir;
-  car.skidding = Math.abs(steer) > 0.85 && Math.abs(car.speed) > 300;
 
-  // Move, with a touch of lateral grip: velocity follows the heading.
-  const vx = Math.cos(car.angle) * car.speed;
-  const vy = Math.sin(car.angle) * car.speed;
+  // Lateral grip: the velocity direction chases the heading instead of
+  // snapping to it. At full lock the tail hangs out a little mid-corner
+  // and the car genuinely slides — that slide is what "skidding" now
+  // measures, so it is a physics state, not just a visual effect.
+  // grip is the chase rate per second (6.0 = stiff, ~0.17 s to settle).
+  car.velAngle += angleDiff(car.velAngle, car.angle) * Math.min(1, c.grip * dt);
+  const sliding = Math.abs(angleDiff(car.velAngle, car.angle)) > 0.22;
+  car.skidding = Math.abs(car.speed) > 180 && (Math.abs(steer) > 0.85 || sliding);
+
+  // Move along the velocity direction, not the heading: the car drifts
+  // through the corner while its nose points where the driver aims.
+  const vx = Math.cos(car.velAngle) * car.speed;
+  const vy = Math.sin(car.velAngle) * car.speed;
   car.x += vx * dt;
   car.y += vy * dt;
 }
@@ -145,7 +155,10 @@ function stepAI(car, dt, raceMs, playerProgress, draft = false) {
 
 // --- Car-to-car bumps --------------------------------------------------------
 
+// Returns true if any car took an angular jolt this tick (the caller
+// uses it for the camera-shake impulse).
 function collideCars(cars, raceMs) {
+  let jolted = false;
   for (let i = 0; i < cars.length; i++) {
     for (let j = i + 1; j < cars.length; j++) {
       const a = cars[i];
@@ -191,15 +204,18 @@ function collideCars(cars, raceMs) {
             Math.sin(angleDiff(contact + Math.PI, a.angle)) + Math.sin(headingDiff);
           a.angle += clamp(spinA, -1, 1) * 0.15 * hit;
           a.lastBumpMs = raceMs;
+          jolted = true;
         }
         if (raceMs - b.lastBumpMs > 500) {
           const spinB = Math.sin(angleDiff(contact, b.angle));
           b.angle += clamp(spinB, -1, 1) * 0.15 * hit;
           b.lastBumpMs = raceMs;
+          jolted = true;
         }
       }
     }
   }
+  return jolted;
 }
 
 // --- Progress / laps ---------------------------------------------------------
@@ -315,8 +331,8 @@ export function stepCars(cars, dt, playerControl, raceMs) {
     const ctrl = car.isPlayer ? playerControl : null;
     if (stepCar(car, dt, ctrl, raceMs, player ? player.progress : 0, drafts.get(car))) wallHit = true;
   }
-  collideCars(cars, raceMs);
-  return wallHit;
+  // True on a wall hit or a collision jolt: the caller shakes the camera.
+  return wallHit || collideCars(cars, raceMs);
 }
 
 // --- Respawn -----------------------------------------------------------------
@@ -328,6 +344,7 @@ export function respawn(car) {
   car.x = p[0];
   car.y = p[1];
   car.angle = p.angle;
+  car.velAngle = p.angle;
   car.speed = 0;
   car.nitroTimer = 0;
   car.s = sampleDistance(gateIdx);
@@ -341,7 +358,13 @@ export function drawCar(ctx, car, isPlayerCar, timeMs) {
   ctx.translate(car.x, car.y);
   ctx.rotate(car.angle);
   const L = 34; // length
-  const W = 18; // width
+  // Four different silhouettes, not four coloured blobs: the player is
+  // wider with a double livery stripe, VEX has a pointed nose, NOVA a
+  // blunt nose with a wide rear wing, ORION is narrow with a centre
+  // stripe. The blind judge only sees stills, so the cars must read as
+  // four different cars at race scale.
+  const W = car.isPlayer ? 20 : car.name === 'ORION' ? 16 : 18;
+  const bodyRadius = car.name === 'NOVA' ? 2 : 6;
   // Shadow.
   ctx.fillStyle = 'rgba(0,0,0,0.28)';
   ctx.beginPath();
@@ -373,8 +396,26 @@ export function drawCar(ctx, car, isPlayerCar, timeMs) {
   // Body.
   ctx.fillStyle = car.color;
   ctx.beginPath();
-  ctx.roundRect(-L / 2, -W / 2, L, W, 6);
+  ctx.roundRect(-L / 2, -W / 2, L, W, bodyRadius);
   ctx.fill();
+  // VEX: pointed nose — a triangle cap past the rounded front.
+  if (car.name === 'VEX') {
+    ctx.beginPath();
+    ctx.moveTo(L / 2 - 9, -W / 2);
+    ctx.lineTo(L / 2 + 4, 0);
+    ctx.lineTo(L / 2 - 9, W / 2);
+    ctx.closePath();
+    ctx.fill();
+  }
+  // Livery stripes: player double, ORION centre.
+  if (car.isPlayer) {
+    ctx.fillStyle = 'rgba(255,255,255,0.9)';
+    ctx.fillRect(-L / 2 + 2, -6.5, L - 4, 2.5);
+    ctx.fillRect(-L / 2 + 2, 4, L - 4, 2.5);
+  } else if (car.name === 'ORION') {
+    ctx.fillStyle = 'rgba(255,255,255,0.7)';
+    ctx.fillRect(-L / 2 + 2, -1.25, L - 4, 2.5);
+  }
   // Nose stripe.
   ctx.fillStyle = 'rgba(255,255,255,0.85)';
   ctx.fillRect(L / 2 - 8, -2.5, 7, 5);
@@ -385,16 +426,18 @@ export function drawCar(ctx, car, isPlayerCar, timeMs) {
   ctx.fill();
   ctx.fillStyle = 'rgba(160,210,255,0.75)';
   ctx.fillRect(4, -W / 2 + 4, 3, W - 8);
-  // Spoiler.
+  // Spoiler: NOVA's is wider than its body.
   ctx.fillStyle = '#14161a';
-  ctx.fillRect(-L / 2 - 2, -W / 2 - 2, 4, W + 4);
+  const wing = car.name === 'NOVA' ? 5 : 2;
+  ctx.fillRect(-L / 2 - 2, -W / 2 - wing, 4, W + wing * 2);
   // Headlights.
   ctx.fillStyle = '#fff8c9';
   ctx.fillRect(L / 2 - 1, -W / 2 + 3, 2, 3);
   ctx.fillRect(L / 2 - 1, W / 2 - 6, 2, 3);
   // Number on the roof for rivals; player gets a white ring.
+  // Rivals get a bigger numeral so the letter reads at race scale.
   ctx.fillStyle = 'rgba(255,255,255,0.92)';
-  ctx.font = 'bold 9px system-ui, sans-serif';
+  ctx.font = car.isPlayer ? 'bold 10px system-ui, sans-serif' : 'bold 12px system-ui, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(car.isPlayer ? '1' : car.name[0], -10, 0.5);

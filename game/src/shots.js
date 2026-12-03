@@ -129,6 +129,7 @@ export function setupShot(race, shot, canvasW, canvasH) {
     const centre = packCentre(race);
     race.camera.x = centre.x;
     race.camera.y = centre.y - 150;
+    race.shake = 0; // frozen stills render shake-free
     return { autopilot: false, frozen: true };
   }
   if (shot === 'start') {
@@ -137,6 +138,7 @@ export function setupShot(race, shot, canvasW, canvasH) {
     for (let i = 0; i < Math.floor(CONFIG.countdownStep * 1.4 * 60); i++) {
       tick(race, dt, canvasW, canvasH);
     }
+    race.shake = 0; // frozen stills render shake-free
     return { autopilot: false, frozen: true };
   }
   if (shot === 'race' || shot === 'finish') {
@@ -159,10 +161,12 @@ export function setupShot(race, shot, canvasW, canvasH) {
       while (race.phase !== PHASE.RESULTS && guard++ < 60 * 240) {
         driveAutopilot(race, dt, canvasW, canvasH);
       }
+      race.shake = 0; // the results still renders shake-free
       return { autopilot: true, frozen: false };
     }
     // Race shot: freeze on the battle frame so the pack stays together
     // in the cover image.
+    race.shake = 0; // frozen stills render shake-free
     return { autopilot: false, frozen: true };
   }
   return { autopilot: false, frozen: false };

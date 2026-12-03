@@ -57,7 +57,8 @@ export function createRace(seed = 7) {
     newBest: false,
     resultsAt: null,
     mouseSteer: 0,
-    finishedCars: 0,
+    shake: 0, // camera-shake impulse, frames left; set on wall hits and
+    // collision jolts, decays one per tick (see render)
   };
 }
 
@@ -161,6 +162,8 @@ function playerControl(race, canvasW, canvasH) {
 export function tick(race, dt, canvasW, canvasH) {
   race.timeMs += dt * 1000;
   input.poll();
+  // Camera shake decays one frame per tick, whatever the phase.
+  if (race.shake > 0) race.shake--;
 
   if (input.wasPressed('KeyM')) {
     const m = audio.toggleMute();
@@ -211,6 +214,9 @@ export function tick(race, dt, canvasW, canvasH) {
       if (wallHit) {
         audio.crash();
         spawnParticles(race, race.player, 'spark', 8);
+        // 4-frame camera jolt: a wall hit or a collision now has impact
+        // you can feel (and see in a still as a shifted frame).
+        race.shake = 4;
       }
       // Lap / finish events.
       if (race.player.lapTimes.length > prevLapTimes) {
@@ -229,11 +235,12 @@ export function tick(race, dt, canvasW, canvasH) {
         addEvent(race, pos < race.lastPos ? `P${pos} — up!` : `P${pos}`);
         race.lastPos = pos;
       }
-      // Skid marks + smoke when drifting or off track.
+      // Skid marks + smoke when drifting or off track. Marks follow the
+      // velocity direction (velAngle), i.e. where the tyres actually went.
       for (const car of race.cars) {
         if (car.skidding && Math.abs(car.speed) > 200) {
           spawnParticles(race, car, 'smoke', 1);
-          race.skidMarks.push({ x: car.x, y: car.y, angle: car.angle, life: 5 });
+          race.skidMarks.push({ x: car.x, y: car.y, angle: car.velAngle, life: 5 });
         }
         if (car.offTrack && Math.abs(car.speed) > 150 && car.isPlayer) {
           spawnParticles(race, car, 'smoke', 1);
@@ -303,6 +310,15 @@ export function render(race, ctx, canvasW, canvasH) {
   ctx.save();
   ctx.translate(W / 2, H / 2);
   ctx.scale(zoom, zoom);
+  // Camera shake: a short deterministic jolt (sin/cos of the race clock,
+  // so the same seed still gives the same screenshots — no Math.random).
+  if (race.shake > 0) {
+    const s = race.shake * 2;
+    ctx.translate(
+      Math.sin(race.timeMs * 0.061) * s,
+      Math.cos(race.timeMs * 0.077) * s,
+    );
+  }
   ctx.translate(-race.camera.x, -race.camera.y);
   drawTrack(ctx);
   // Skid marks.
